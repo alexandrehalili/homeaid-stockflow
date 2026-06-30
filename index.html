@@ -163,6 +163,17 @@ td{padding:11px 20px;border-bottom:1px solid var(--line)}tr:last-child td{border
 .found{background:#fff;border-radius:18px;padding:16px;box-shadow:var(--shadow);border:2px solid var(--brand);margin-bottom:13px}
 .found .tag{color:var(--ok);font-weight:800;font-size:13.5px;margin-bottom:8px}
 .cnt-in{width:74px;text-align:center;border:2px solid var(--line);border-radius:11px;font-weight:800;font-size:16px;height:42px}
+.ac{position:relative;margin-bottom:6px}
+.ac input{width:100%;padding:14px 14px;border:2px solid var(--line);border-radius:13px;font-size:16px;background:#fff}
+.ac input:focus{outline:none;border-color:var(--brand)}
+.ac-list{background:#fff;border:1px solid var(--line);border-radius:13px;margin-top:6px;overflow:hidden;box-shadow:var(--shadow)}
+.ac-item{display:flex;align-items:center;gap:10px;padding:12px 14px;border-bottom:1px solid var(--line);cursor:pointer}
+.ac-item:last-child{border-bottom:none}
+.ac-item:hover{background:var(--brand-soft)}
+.ac-item .grow{flex:1;min-width:0}
+.ac-nm{font-weight:700;font-size:14.5px}
+.ac-cd{font-size:12.5px;color:var(--muted);margin-top:2px}
+.ac-empty{padding:16px;text-align:center;color:var(--muted);font-size:14px}
 .toast{position:fixed;bottom:90px;left:50%;transform:translateX(-50%);background:var(--ink);color:#fff;padding:14px 22px;border-radius:30px;font-size:14.5px;font-weight:600;z-index:100;box-shadow:0 10px 30px rgba(0,0,0,.3);opacity:0;transition:.3s;pointer-events:none;max-width:92%;text-align:center}
 .toast.show{opacity:1;bottom:100px}
 </style>
@@ -806,7 +817,7 @@ async function changePass(code){const u=DB.users.find(x=>x.code===code);if(!u)re
   if(v.length<4){toast("Password must be at least 4 characters");return;}
   u.pass=v;await sb.from("agents").update({password:v}).eq("code",code);showPw=true;routeOffice();toast("Password updated for "+code);}
 /* ===== MERCHANDISER ===== */
-let mTab="scan", reoDraft={}, countDraft={}, mSearch="", scanMatch=null, scanner=null, scanning=false;
+let mTab="reorder", reoDraft={}, countDraft={}, mSearch="", scanMatch=null, scanner=null, scanning=false;
 function myStore(){return SESSION.store;}
 function renderMerch(){
   document.getElementById("app").innerHTML=`
@@ -818,15 +829,13 @@ function renderMerch(){
 }
 function switchTab(t){if(mTab==="scan"&&t!=="scan")stopScan();mTab=t;scanMatch=null;mSearch="";routeMerch();}
 function routeMerch(){const b=document.getElementById("mbody");
-  if(mTab==="scan")b.innerHTML=mScan();
-  else if(mTab==="reorder")b.innerHTML=mReorder();
+  if(mTab==="reorder")b.innerHTML=mReorder();
   else if(mTab==="count")b.innerHTML=mCount();
   else if(mTab==="hist")b.innerHTML=mHist();
   renderTabs();}
 function renderTabs(){
   const d=Object.values(reoDraft).filter(x=>x>0).length;
   document.getElementById("mtabs").innerHTML=`
-    <button class="mtab ${mTab==='scan'?'on':''}" onclick="switchTab('scan')"><span class="ic">📷</span>Scan</button>
     <button class="mtab ${mTab==='reorder'?'on':''}" onclick="switchTab('reorder')"><span class="ic">📥</span>Reorder${d?` (${d})`:''}</button>
     <button class="mtab ${mTab==='count'?'on':''}" onclick="switchTab('count')"><span class="ic">📋</span>Count</button>
     <button class="mtab ${mTab==='hist'?'on':''}" onclick="switchTab('hist')"><span class="ic">🧾</span>History</button>`;
@@ -847,15 +856,25 @@ function setReoVal(c,v){reoDraft[c]=Math.max(0,parseInt(v)||0);routeMerch();}
 function addReo(c){if(!reoDraft[c])reoDraft[c]=itemOf(c).reorder;routeMerch();toast("Added to reorder form");}
 function mReorder(){
   const sid=myStore();
-  let list;
-  if(mSearch)list=DB.items.filter(it=>(it.name+it.code).toLowerCase().includes(mSearch.toLowerCase())).slice(0,40);
-  else list=DB.items.filter(it=>statusOf(bookStock(sid,it.code),it.reorder)!=="ok").slice(0,40);
-  const n=Object.values(reoDraft).filter(x=>x>0).length;
-  return `<div class="note">Build this week's <b>reorder form</b>. Low/out items are shown first — add what you need and submit. It goes straight to the office.</div>
-    <div class="msearch"><input id="mFind" placeholder="Search any item…" value="${mSearch}" oninput="mSearch=this.value;reMerch('mFind')"></div>
-    ${list.length?list.map(reoCard).join(""):`<div class="empty"><div class="big">🎉</div>Nothing low right now.</div>`}
-    ${n?`<button class="btn" style="position:sticky;bottom:8px" onclick="submitReo()">Submit weekly reorder (${n} items)</button>`:''}`;
+  const q=mSearch.trim().toLowerCase();
+  let sugg=[];
+  if(q)sugg=DB.items.filter(it=>it.code.toLowerCase().includes(q)||it.name.toLowerCase().includes(q)).slice(0,8);
+  const draftCodes=Object.keys(reoDraft).filter(c=>reoDraft[c]>0);
+  const n=draftCodes.length;
+  return `<div class="note">Type an item <b>code</b> or name, then tap a suggestion to add it to your reorder form.</div>
+    <div class="ac"><input id="mFind" placeholder="e.g. HDI-1200 or faucet" value="${mSearch}" oninput="mSearch=this.value;reMerch('mFind')">
+    ${q?`<div class="ac-list">${sugg.length?sugg.map(it=>{const oh=bookStock(sid,it.code);const st=statusOf(oh,it.reorder);
+      return `<div class="ac-item" onclick="pickItem('${it.code}')"><div class="grow"><div class="ac-nm">${it.name}</div><div class="ac-cd mono">${it.code} · ${it.sub}</div></div><span class="chip ${st}">${st==='out'?'Out':st==='low'?'Low':oh}</span></div>`;}).join("")
+      :`<div class="ac-empty">No item matches “${mSearch}”.</div>`}</div>`:''}</div>
+    <div class="mh" style="margin-top:16px">Your reorder form${n?` (${n})`:''}</div>
+    ${n?draftCodes.map(c=>{const it=itemOf(c);return `<div class="mcard"><div class="top"><div><div class="nm">${it.name}</div><div class="meta mono">${it.code} · ${it.sub}</div></div>
+      <button class="btn sm gray" onclick="removeReo('${c}')">Remove</button></div>
+      <div class="stepper"><button onclick="setReo('${c}',-1)">−</button><input type="number" min="1" value="${reoDraft[c]}" onchange="setReoVal('${c}',this.value)"><button onclick="setReo('${c}',1)">＋</button></div></div>`;}).join("")
+      :`<div class="empty" style="padding:24px"><div class="big">🔎</div>No items yet — search above to add.</div>`}
+    ${n?`<button class="btn" style="position:sticky;bottom:8px;margin-top:8px" onclick="submitReo()">Submit weekly reorder (${n} items)</button>`:''}`;
 }
+function pickItem(code){if(!reoDraft[code])reoDraft[code]=itemOf(code).reorder;mSearch="";routeMerch();toast("Added — set the quantity");}
+function removeReo(code){delete reoDraft[code];routeMerch();}
 async function submitReo(){
   const sid=myStore();const lines=[];
   for(const c in reoDraft)if(reoDraft[c]>0){const it=itemOf(c);lines.push({code:c,name:it.name,qty:reoDraft[c]});}
