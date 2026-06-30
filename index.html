@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>HomeAid Depot · StockFlow</title>
 <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <style>
 :root{
   --brand:#2c6ecb;--brand-dark:#1f56a3;--brand-soft:#eaf2fd;
@@ -167,6 +168,9 @@ td{padding:11px 20px;border-bottom:1px solid var(--line)}tr:last-child td{border
 </style>
 <script>
 /* ===== CATALOG (1,500 SKUs) ===== */
+const SUPA_URL="https://jkedkmzqlmicvrgldkbr.supabase.co";
+const SUPA_KEY="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImprZWRrbXpxbG1pY3ZyZ2xka2JyIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODI2OTcwMDMsImV4cCI6MjA5ODI3MzAwM30.S2hsHanG3T3WUlNeQkdmWyXoZRUQ-m2K1bFKuqAv70M";
+const sb=window.supabase.createClient(SUPA_URL,SUPA_KEY);
 const CATS=[
  {id:"arch",name:"Architectural Hardware",icon:"🔩",px:"HDI"},
  {id:"plumb",name:"Plumbing Fixtures & Accessories",icon:"🚿",px:"HDI"},
@@ -264,18 +268,49 @@ function baseStock(sid,code){
 function bookStock(sid,code){const o=DB.overrides[sid];if(o&&o[code]!=null)return o[code];return baseStock(sid,code);}
 function setBook(sid,code,q){(DB.overrides[sid]=DB.overrides[sid]||{})[code]=Math.max(0,q);}
 function statusOf(q,r){if(q<=0)return"out";if(q<=r)return"low";return"ok";}
-function load(){
-  const raw=localStorage.getItem(KEY);
-  if(raw){try{DB=JSON.parse(raw);indexItems();return;}catch(e){}}
-  const items=buildItems();const stores=buildStores();
-  DB={items,stores,users:buildUsers(stores),overrides:{},counts:{},reorders:[],reports:[],bosses:[{name:"Alex Halili",email:"alexghalili@yahoo.com"},{name:"GM – Operations",email:"gm.operations@homeaid.example"},{name:"VP – Sales",email:"vp.sales@homeaid.example"}],sentReports:[],sap:{product:"SAP S/4HANA",endpoint:"https://sap.homeaid.local/sap/opu/odata/sap",client:"100",lgort:"0001",connected:false}};
+async function batchInsert(table,rows){for(let i=0;i<rows.length;i+=400){const {error}=await sb.from(table).insert(rows.slice(i,i+400));if(error)console.warn("insert",table,error.message);}}
+async function seedSupabase(setMsg){
+  const items=buildItems(),stores=buildStores(),users=buildUsers(stores);
+  setMsg&&setMsg("Setting up 500 stores…");
+  await batchInsert("stores",stores.map(x=>({id:x.id,werks:x.werks,name:x.name,chain:x.chain,city:x.city,region:x.region})));
+  setMsg&&setMsg("Setting up 1,500 products…");
+  await batchInsert("items",items.map(i=>({code:i.code,name:i.name,category:i.cat,subcategory:i.sub,reorder_point:i.reorder,price:i.price})));
+  setMsg&&setMsg("Setting up 602 logins…");
+  await batchInsert("agents",users.map(u=>({code:u.code,name:u.name,role:u.role,store_id:u.store,password:u.pass})));
+  setMsg&&setMsg("Adding sample reorder forms…");
+  for(let i=0;i<8;i++){const st=stores[(i*7)%stores.length];const mer=users.find(u=>u.role==="merch"&&u.store===st.id)||users.find(u=>u.role==="merch");
+    const {data}=await sb.from("reorders").insert({store_id:st.id,submitted_by:mer.name,week_label:"Week "+(1+i%4)+", "+monthLabel(0),status:i<3?"done":"new"}).select().single();
+    if(data){const lines=[];for(let j=0;j<2+(i%3);j++){const it=items[(i*53+j*131)%items.length];lines.push({reorder_id:data.id,item_code:it.code,qty:it.reorder});}await sb.from("reorder_lines").insert(lines);}}
+}
+async function load(setMsg){
+  let {data:items,error}=await sb.from("items").select("*").limit(2000);
+  if(error) throw error;
+  if(!items||!items.length){ setMsg&&setMsg("First-time setup — building your database, this can take a minute…"); await seedSupabase(setMsg); ({data:items}=await sb.from("items").select("*").limit(2000)); }
+  setMsg&&setMsg("Loading data…");
+  const res=await Promise.all([
+    sb.from("stores").select("*").limit(2000),
+    sb.from("agents").select("*").limit(2000),
+    sb.from("stock").select("*").limit(100000),
+    sb.from("counts").select("*").order("created_at",{ascending:true}).limit(100000),
+    sb.from("reorders").select("*").order("created_at",{ascending:false}).limit(5000),
+    sb.from("reorder_lines").select("*").limit(100000),
+    sb.from("reports").select("*").order("created_at",{ascending:false}).limit(5000)
+  ]);
+  const stores=res[0].data,agents=res[1].data,stock=res[2].data,counts=res[3].data,reorders=res[4].data,rolines=res[5].data,reports=res[6].data;
+  DB={items:items.map(i=>({code:i.code,name:i.name,cat:i.category,sub:i.subcategory,reorder:i.reorder_point,price:Number(i.price)})),
+      stores:(stores||[]).map(x=>({id:x.id,werks:x.werks,name:x.name,chain:x.chain,city:x.city,region:x.region})),
+      users:(agents||[]).map(a=>({code:a.code,name:a.name,role:a.role,store:a.store_id,pass:a.password})),
+      overrides:{},counts:{},reorders:[],reports:[]};
   indexItems();
-  seedDemo();
-  save();
+  (stock||[]).forEach(r=>{(DB.overrides[r.store_id]=DB.overrides[r.store_id]||{})[r.item_code]=r.on_hand;});
+  (counts||[]).forEach(r=>{const c=DB.counts[r.store_id]=DB.counts[r.store_id]||{};c[r.item_code]=r.counted;c._by=r.counted_by;c._ts=new Date(r.created_at).getTime();});
+  const lm={};(rolines||[]).forEach(l=>{(lm[l.reorder_id]=lm[l.reorder_id]||[]).push({code:l.item_code,name:(ITEM_BY_CODE[l.item_code]||{}).name||l.item_code,qty:l.qty});});
+  DB.reorders=(reorders||[]).map(r=>({id:r.id,store:r.store_id,by:r.submitted_by,week:r.week_label,status:r.status,ts:new Date(r.created_at).getTime(),lines:lm[r.id]||[]}));
+  DB.reports=(reports||[]).map(r=>({id:r.id,store:r.store_id,by:r.submitted_by,type:r.report_type,month:r.month_label,ts:new Date(r.created_at).getTime()}));
 }
 function indexItems(){ITEM_BY_CODE={};for(const it of DB.items)ITEM_BY_CODE[it.code]=it;}
-function save(){try{localStorage.setItem(KEY,JSON.stringify(DB));}catch(e){console.warn("storage full",e);}}
-function resetDemo(){if(confirm("Reset all demo data?")){localStorage.removeItem(KEY);location.reload();}}
+function save(){/* persistence handled per-action via Supabase */}
+function resetDemo(){location.reload();}
 
 const itemOf=c=>ITEM_BY_CODE[c];
 const catName=id=>{const c=CATS.find(c=>c.id===id);return c?c.name:id;}
@@ -386,7 +421,7 @@ function renderSide(){
   document.getElementById("side").innerHTML=ONAV.map(([id,ic,l])=>{
     const b=(id==="reorders"&&newReorders())?`<span class="badge">${newReorders()}</span>`:"";
     return `<button class="nav ${oPage===id?'on':''}" onclick="goOffice('${id}')"><span class="ic">${ic}</span>${l}${b}</button>`;
-  }).join("")+`<div style="margin-top:18px;padding:0 4px"><button class="btn ghost sm" style="width:100%;margin-bottom:8px" onclick="enterMerchPreview()">👁 Preview merchandiser app</button><button class="btn gray sm" style="width:100%" onclick="resetDemo()">Reset demo data</button></div>`;
+  }).join("")+`<div style="margin-top:18px;padding:0 4px"><button class="btn ghost sm" style="width:100%;margin-bottom:8px" onclick="enterMerchPreview()">👁 Preview merchandiser app</button><button class="btn gray sm" style="width:100%" onclick="resetDemo()">↻ Refresh data</button></div>`;
 }
 function goOffice(p){oPage=p;if(p!=="stores")selStore=null;renderSide();routeOffice();}
 function routeOffice(){const m=document.getElementById("main");
@@ -571,10 +606,12 @@ function printStockList(sid){
   </body></html>`);
   w.document.close();setTimeout(function(){try{w.focus();w.print();}catch(e){}},400);
 }
-function fulfillReorder(id){const r=DB.reorders.find(x=>x.id===id);if(!r)return;r.status="done";r.ts=Date.now();
-  r.lines.forEach(l=>setBook(r.store,l.code,bookStock(r.store,l.code)+l.qty));
-  DB.reports.push({id:Math.max(6000,...DB.reports.map(x=>x.id))+1,store:r.store,by:r.by,type:"delivery",month:monthLabel(0),ts:Date.now()});
-  save();renderSide();routeOffice();toast("Marked delivered — stock updated");}
+async function fulfillReorder(id){const r=DB.reorders.find(x=>x.id===id);if(!r)return;r.status="done";r.ts=Date.now();
+  await sb.from("reorders").update({status:"done"}).eq("id",id);
+  for(const l of r.lines){const nq=bookStock(r.store,l.code)+l.qty;setBook(r.store,l.code,nq);await sb.from("stock").upsert({store_id:r.store,item_code:l.code,on_hand:nq,updated_at:new Date().toISOString()});}
+  await sb.from("reports").insert({store_id:r.store,report_type:"delivery",month_label:monthLabel(0),submitted_by:r.by});
+  DB.reports.unshift({id:Date.now(),store:r.store,by:r.by,type:"delivery",month:monthLabel(0),ts:Date.now()});
+  renderSide();routeOffice();toast("Marked delivered — stock updated");}
 /* ----- Inventory Loss ----- */
 function pageLoss(){
   const list=lossByStore(); const tot=totalLoss();
@@ -680,12 +717,12 @@ function pageCodes(){
     <div class="meta">${u.role==='office'?'Office':'Merchandiser'}${u.store?' · '+storeName(u.store):''} · Password: <span class="mono">${showPw?u.pass:'••••••'}</span></div></div>
     <button class="btn sm" onclick="changePass('${u.code}')">Change</button><button class="btn sm gray" style="margin-left:8px" onclick="resetPass('${u.code}')">Reset</button></div>`).join("")}</div>`;
 }
-function resetPass(code){const u=DB.users.find(x=>x.code===code);if(!u)return;u.pass=genPass();save();showPw=true;routeOffice();toast("New password for "+code+": "+u.pass);}
-function changePass(code){const u=DB.users.find(x=>x.code===code);if(!u)return;
+async function resetPass(code){const u=DB.users.find(x=>x.code===code);if(!u)return;u.pass=genPass();await sb.from("agents").update({password:u.pass}).eq("code",code);showPw=true;routeOffice();toast("New password for "+code+": "+u.pass);}
+async function changePass(code){const u=DB.users.find(x=>x.code===code);if(!u)return;
   const np=prompt("Set a new password for "+code+" ("+u.name+"):",u.pass);
   if(np===null)return;const v=np.trim();
   if(v.length<4){toast("Password must be at least 4 characters");return;}
-  u.pass=v;save();showPw=true;routeOffice();toast("Password updated for "+code);}
+  u.pass=v;await sb.from("agents").update({password:v}).eq("code",code);showPw=true;routeOffice();toast("Password updated for "+code);}
 /* ===== MERCHANDISER ===== */
 let mTab="scan", reoDraft={}, countDraft={}, mSearch="", scanMatch=null, scanner=null, scanning=false;
 function myStore(){return SESSION.store;}
@@ -737,13 +774,16 @@ function mReorder(){
     ${list.length?list.map(reoCard).join(""):`<div class="empty"><div class="big">🎉</div>Nothing low right now.</div>`}
     ${n?`<button class="btn" style="position:sticky;bottom:8px" onclick="submitReo()">Submit weekly reorder (${n} items)</button>`:''}`;
 }
-function submitReo(){
+async function submitReo(){
   const sid=myStore();const lines=[];
   for(const c in reoDraft)if(reoDraft[c]>0){const it=itemOf(c);lines.push({code:c,name:it.name,qty:reoDraft[c]});}
   if(!lines.length)return;
-  const id=Math.max(5000,...DB.reorders.map(r=>r.id))+1;
-  DB.reorders.push({id,store:sid,by:SESSION.name,week:"Week "+(Math.floor(new Date().getDate()/7)+1)+", "+monthLabel(0),lines,status:"new",ts:Date.now()});
-  reoDraft={};save();mTab="hist";routeMerch();toast("✓ Reorder form sent to office");
+  const week="Week "+(Math.floor(new Date().getDate()/7)+1)+", "+monthLabel(0);
+  const {data,error}=await sb.from("reorders").insert({store_id:sid,submitted_by:SESSION.name,week_label:week,status:"new"}).select().single();
+  if(error){toast("Send failed — check connection");return;}
+  await sb.from("reorder_lines").insert(lines.map(l=>({reorder_id:data.id,item_code:l.code,qty:l.qty})));
+  DB.reorders.unshift({id:data.id,store:sid,by:SESSION.name,week,lines,status:"new",ts:Date.now()});
+  reoDraft={};mTab="hist";routeMerch();toast("✓ Reorder form sent to office");
 }
 /* ---- Monthly inventory count ---- */
 function mCount(){
@@ -761,12 +801,14 @@ function mCount(){
     ${n?`<button class="btn" style="position:sticky;bottom:8px" onclick="submitCount()">Submit inventory count (${n} items)</button>`
        :`<div class="empty" style="padding:20px">Enter at least one count to submit.</div>`}`;
 }
-function submitCount(){
-  const sid=myStore();if(!Object.keys(countDraft).length)return;
-  const c={_by:SESSION.name,_ts:Date.now()};Object.assign(c,countDraft);
-  DB.counts[sid]=c;
-  DB.reports.push({id:Math.max(6000,...DB.reports.map(r=>r.id),5999)+1,store:sid,by:SESSION.name,type:"count",month:monthLabel(0),ts:Date.now()});
-  countDraft={};save();mTab="hist";routeMerch();
+async function submitCount(){
+  const sid=myStore();const keys=Object.keys(countDraft);if(!keys.length)return;
+  const {error}=await sb.from("counts").insert(keys.map(code=>({store_id:sid,item_code:code,counted:countDraft[code],counted_by:SESSION.name})));
+  if(error){toast("Send failed — check connection");return;}
+  await sb.from("reports").insert({store_id:sid,report_type:"count",month_label:monthLabel(0),submitted_by:SESSION.name});
+  const c=DB.counts[sid]=DB.counts[sid]||{};keys.forEach(code=>c[code]=countDraft[code]);c._by=SESSION.name;c._ts=Date.now();
+  DB.reports.unshift({id:Date.now(),store:sid,by:SESSION.name,type:"count",month:monthLabel(0),ts:Date.now()});
+  countDraft={};mTab="hist";routeMerch();
   toast("Inventory count sent to office");
 }
 /* ---- History ---- */
@@ -821,12 +863,12 @@ function handleCode(raw){const code=(raw||"").trim().toUpperCase();
   else setScanStatus("Scanned “"+raw+"” — not in catalog. Try again or type the code.",true);}
 function manualScan(){const v=(document.getElementById("manualCode")||{}).value||"";if(v.trim())handleCode(v);}
 function demoScan(){const it=DB.items[Math.floor(Math.random()*DB.items.length)];stopScan();handleCode(it.code);}
-function merchChangePass(){
+async function merchChangePass(){
   const u=DB.users.find(x=>x.code===SESSION.code);if(!u)return;
   const np=prompt("Set a new password for "+u.code+" ("+u.name+"):",u.pass);
   if(np===null)return;const v=np.trim();
   if(v.length<4){toast("Password must be at least 4 characters");return;}
-  u.pass=v;save();toast("Password updated");
+  u.pass=v;await sb.from("agents").update({password:v}).eq("code",u.code);toast("Password updated");
 }
 /* ===== TOAST + BOOT ===== */
 let toastT;
@@ -845,8 +887,9 @@ function enterMerchPreview(){
   renderMerch();
 }
 function backToOffice(){try{stopScan();}catch(e){}enterOffice();}
-load();
-enterOffice();
+function bootMsg(t){const a=document.getElementById("app");if(!a)return;a.classList.remove("hidden");a.innerHTML='<div style="max-width:440px;margin:16vh auto;text-align:center;color:#23272e;font-family:-apple-system,Segoe UI,Roboto,sans-serif"><div style="width:50px;height:50px;border-radius:13px;background:#2c6ecb;color:#fff;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:24px;margin:0 auto 16px">H</div><div style="font-weight:800;font-size:19px;margin-bottom:6px">StockFlow</div><div style="color:#7a838c;font-size:15px;padding:0 20px">'+t+'</div></div>';}
+async function init(){try{document.getElementById("login").classList.add("hidden");bootMsg("Connecting to database…");await load(bootMsg);enterOffice();}catch(e){bootMsg("Couldn't connect. Check the Supabase URL/key and that the schema ran. ("+(e&&e.message?e.message:e)+")");}}
+init();
 </script>
 </body>
 </html>
