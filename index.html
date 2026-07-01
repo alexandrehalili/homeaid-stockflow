@@ -454,7 +454,7 @@ function pageHome(){
   const merch=DB.users.filter(u=>u.role==="merch").length;
   const newR=DB.reorders.filter(r=>r.status==="new").sort((a,b)=>b.ts-a.ts);
   const sc={};CHAINS.forEach(c=>sc[c]={rev:0,n:0});
-  DB.stores.forEach(s=>{const x=salesOfStore(s.id);sc[s.chain].rev+=x.rev;sc[s.chain].n++;});
+  DB.stores.forEach(s=>{const b=sc[s.chain];if(!b)return;const x=salesOfStore(s.id);b.rev+=x.rev;b.n++;});
   const maxRev=Math.max(1,...CHAINS.map(c=>sc[c].rev));
   let acc=0;const stops=CHAINS.map((c,i)=>{const a=acc,pct=sc[c].n/DB.stores.length*100;acc+=pct;return `${CHAINCOL[i]} ${a}% ${acc}%`;}).join(",");
   const top=storeSalesList().slice(0,5);const maxTop=Math.max(1,...top.map(x=>x.rev));
